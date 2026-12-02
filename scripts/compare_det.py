@@ -3,7 +3,7 @@
 
 Two ways to provide predictions:
   1. --weights-better / --weights-worse : Ultralytics weights (YOLO / RT-DETR),
-     inference is run directly (requires `pip install ultralytics`).
+     inference is run directly (requires `uv pip install ultralytics`).
   2. --pred-better / --pred-worse : folders of YOLO-format txt predictions
      (`cls cx cy w h conf`, normalized), so any framework (DETR, D-FINE,
      mmdet, ...) can be compared after exporting its predictions.

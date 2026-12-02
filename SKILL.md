@@ -63,27 +63,28 @@ description: 对比任意两个 2D 目标检测模型（不限于 YOLO，支持 
 
 ## 工作流程
 
-1. **确认脚本路径与依赖**：调用本 skill 目录下的 `scripts/compare_det.py`（无需复制到目标项目）。运行前确认 Python 环境已安装 `numpy`、`Pillow`（以及需要的 `ultralytics`/`pyyaml`）。
+1. **确认脚本路径与依赖**：通过 `uv run` 调用本 skill 目录下的 `scripts/compare_det.py`（无需复制到目标项目）。运行前确认环境已安装 `numpy`、`Pillow`（以及需要的 `ultralytics`/`pyyaml`）；若仅读取预测 txt，可直接加 `--with numpy --with pillow` 免安装运行。
 2. **先小规模试跑**：加 `--limit 20 --topk 5` 跑一遍，确认标签路径、类别名、模型加载都正常，再跑全量。
-3. **全量运行**，例如：
+3. **全量运行**（以下为 PowerShell 反引号 `` ` `` 换行写法；Linux/macOS 请换为 `\`），例如：
 
-   ```bash
+   ```powershell
    # 方式一：直接用 Ultralytics 权重推理（推荐加 --include-worse 顺带看退化案例）
-   python <skill_dir>/scripts/compare_det.py --data data/visdrone.yaml --split test \
-       --weights-better runs/train/ours/weights/best.pt \
-       --weights-worse  runs/train/baseline/weights/best.pt \
-       --name-better Ours --name-worse Baseline --imgsz 640 --device 0 \
+   uv run <skill_dir>/scripts/compare_det.py --data data/visdrone.yaml --split test `
+       --weights-better runs/train/ours/weights/best.pt `
+       --weights-worse  runs/train/baseline/weights/best.pt `
+       --name-better Ours --name-worse Baseline --imgsz 640 --device 0 `
        --include-worse
 
-   # 方式二：其他框架（DETR、D-FINE、mmdet 等）导出的 YOLO 格式预测 txt
+   # 方式二：其他框架（DETR、D-FINE、DEIM、mmdet 等）导出的 YOLO 格式预测 txt
    # 每张图一个 txt，每行 "cls cx cy w h conf"（归一化坐标），文件名与图片同名
-   python <skill_dir>/scripts/compare_det.py --images data/test/images --labels data/test/labels \
+   uv run --with numpy --with pillow <skill_dir>/scripts/compare_det.py `
+       --images data/test/images --labels data/test/labels `
        --pred-better preds/ours --pred-worse preds/baseline --names car,van,truck
 
    # 方式三：小目标密集场景（如 VisDrone）论文高清出图：自动局部放大 + 去置信度防遮挡
-   python <skill_dir>/scripts/compare_det.py --data data/visdrone.yaml --split test \
-       --weights-better runs/train/ours/weights/best.pt \
-       --weights-worse  runs/train/baseline/weights/best.pt \
+   uv run <skill_dir>/scripts/compare_det.py --data data/visdrone.yaml --split test `
+       --weights-better runs/train/ours/weights/best.pt `
+       --weights-worse  runs/train/baseline/weights/best.pt `
        --scale small --iou 0.3 --diff-mode keep-tp --zoom-inset --no-conf
    ```
 

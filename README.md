@@ -21,34 +21,37 @@
 | ultralytics | 直接用 `.pt` 权重推理（YOLO / RT-DETR） | 用权重时需要 |
 | pyyaml | 读取 `data.yaml` | 用 `--data` 时需要（装了 ultralytics 就有） |
 
-```bash
-pip install numpy pillow          # 最小依赖
-pip install ultralytics           # 用权重直接推理时再装
+```powershell
+uv pip install numpy pillow          # 最小依赖（安装到当前环境）
+uv pip install ultralytics           # 用权重直接推理时再装
 ```
+
+> 若只对比已导出的预测 txt，也可以免安装直接用 `uv run --with numpy --with pillow scripts/compare_det.py ...` 运行。
 
 ## 快速开始
 
-```bash
+```powershell
 # 1. 试跑：只用 20 张图，每种排序输出 5 张
-python scripts/compare_det.py --data data/visdrone.yaml --split test ^
-    --weights-better runs/train/ours/weights/best.pt ^
-    --weights-worse  runs/train/baseline/weights/best.pt ^
+uv run scripts/compare_det.py --data data/visdrone.yaml --split test `
+    --weights-better runs/train/ours/weights/best.pt `
+    --weights-worse  runs/train/baseline/weights/best.pt `
     --name-better Ours --name-worse Baseline --limit 20 --topk 5
 
 # 2. 全量运行（加上局部放大 + 退化样例 + 隐藏置信度防遮挡）
-python scripts/compare_det.py --data data/visdrone.yaml --split test ^
-    --weights-better runs/train/ours/weights/best.pt ^
-    --weights-worse  runs/train/baseline/weights/best.pt ^
-    --name-better Ours --name-worse Baseline ^
+uv run scripts/compare_det.py --data data/visdrone.yaml --split test `
+    --weights-better runs/train/ours/weights/best.pt `
+    --weights-worse  runs/train/baseline/weights/best.pt `
+    --name-better Ours --name-worse Baseline `
     --diff-mode keep-tp --zoom-inset --no-conf --include-worse
 ```
 
-> 上面是 Windows CMD 的换行写法（`^`）。在 Linux / macOS 上请换成 `\`。
+> 上面是 PowerShell（`pwsh`）的换行写法（反引号 `` ` ``）。在 Linux / macOS（`bash` / `zsh`）中请换成 `\`，在 Windows CMD 中请换成 `^`。
 
-其他框架（DETR、D-FINE、mmdet 等）：先把预测导出成每张图一个 txt，每行写 `cls cx cy w h conf`（归一化坐标），文件名与图片同名，然后运行：
+其他框架（DETR、D-FINE、DEIM、mmdet 等）：先把预测导出成每张图一个 txt，每行写 `cls cx cy w h conf`（归一化坐标），文件名与图片同名，然后运行：
 
-```bash
-python scripts/compare_det.py --images data/test/images --labels data/test/labels ^
+```powershell
+uv run --with numpy --with pillow scripts/compare_det.py `
+    --images data/test/images --labels data/test/labels `
     --pred-better preds/ours --pred-worse preds/baseline --names car,van,truck
 ```
 
@@ -72,7 +75,7 @@ python scripts/compare_det.py --images data/test/images --labels data/test/label
 | `--limit` | `0`（全部） | 只用前 N 张，试跑用 |
 | `--device` | 自动 | 例如 `0` 或 `cpu` |
 
-完整参数用 `python scripts/compare_det.py -h` 查看。
+完整参数用 `uv run scripts/compare_det.py -h` 查看。
 
 ## 输出
 
@@ -90,7 +93,7 @@ runs/compare_det_results/<better>-vs-<worse>-<时间戳>/
     └── source.txt                     原图路径、尺寸与核心差值
 ```
 
-配色：GT 黄色；TP 绿色；漏检（FN）红色虚线；误检（FP）蓝色；局部放大框青色。示例见 [example_side_by_side_improvements.jpg](example_side_by_side_improvements.jpg)。
+配色：GT 黄色；TP 绿色；漏检（FN）红色虚线；误检（FP）蓝色；局部放大框青色。
 
 ## 注意
 

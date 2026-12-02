@@ -85,7 +85,7 @@ def resolve_dataset(args) -> tuple[Path, Path | None, list[str] | None]:
         try:
             import yaml
         except ImportError:
-            sys.exit("pyyaml is required when using --data: pip install pyyaml")
+            sys.exit("pyyaml is required when using --data: uv pip install pyyaml")
 
         data_path = Path(args.data)
         cfg = yaml.safe_load(data_path.read_text(encoding="utf-8"))
@@ -151,7 +151,7 @@ def load_ultralytics_model(weights: str, model_type: str = "auto"):
     try:
         from ultralytics import RTDETR, YOLO
     except ImportError:
-        sys.exit("ultralytics is not installed: pip install ultralytics (or pass --pred-* folders)")
+        sys.exit("ultralytics is not installed: uv pip install ultralytics (or pass --pred-* folders)")
 
     mt = (model_type or "auto").lower()
     if mt == "rtdetr":

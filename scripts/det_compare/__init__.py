@@ -1,11 +1,14 @@
-"""Modular object-detection model comparison and visualization package."""
+"""Modular multi-model object-detection comparison and publication figure generator."""
 
 from .io_utils import (
     IMG_EXTS,
+    ModelSpec,
     folder_predict,
     label_path_for,
     list_images,
+    load_model_predictions,
     parse_classes_arg,
+    parse_model_specs,
     read_yolo_txt,
     resolve_dataset,
     ultralytics_predict,
@@ -14,29 +17,38 @@ from .io_utils import (
 from .matching import (
     MEDIUM_MAX_AREA,
     SMALL_MAX_AREA,
+    CalloutBox,
     DiffMasks,
     Match,
     SubsetStats,
     accumulate_breakdown,
     box_areas,
     box_scale_label,
+    build_multi_model_callouts,
     compute_diff_masks,
     compute_subset_metrics,
     filter_by_classes,
     iou_matrix,
     match,
 )
-from .report import METRICS_FIELDS, write_metrics_csv, write_summary_md
-from .viz import render_sample
+from .paper_figure import compose_paper_figures
+from .picker import CATEGORY_META, pick_paper_scenes, rank_rows_for_category
+from .report import METRICS_FIELDS, write_all_models_csv, write_metrics_csv, write_summary_md
+from .viz import render_multi_model_sample, render_single_paper_panel
 
 __all__ = [
     "IMG_EXTS",
     "SMALL_MAX_AREA",
     "MEDIUM_MAX_AREA",
     "METRICS_FIELDS",
+    "CATEGORY_META",
+    "ModelSpec",
     "Match",
     "SubsetStats",
     "DiffMasks",
+    "CalloutBox",
+    "parse_model_specs",
+    "load_model_predictions",
     "read_yolo_txt",
     "write_yolo_txt",
     "list_images",
@@ -52,8 +64,14 @@ __all__ = [
     "filter_by_classes",
     "compute_subset_metrics",
     "compute_diff_masks",
+    "build_multi_model_callouts",
     "accumulate_breakdown",
-    "render_sample",
+    "rank_rows_for_category",
+    "pick_paper_scenes",
+    "render_single_paper_panel",
+    "render_multi_model_sample",
+    "compose_paper_figures",
     "write_metrics_csv",
+    "write_all_models_csv",
     "write_summary_md",
 ]

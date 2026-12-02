@@ -1,13 +1,136 @@
-"""Dataset resolution, YOLO txt I/O, and model prediction loaders."""
+"""Dataset resolution, multi-model spec parsing, YOLO txt I/O, and prediction loaders."""
 from __future__ import annotations
 
+import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
 import numpy as np
 
 IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
+WEIGHT_EXTS = {".pt", ".pth", ".onnx", ".engine", ".tflite"}
+
+
+@dataclass
+class ModelSpec:
+    """Specification for one evaluated detector (weights file or prediction folder)."""
+    name: str
+    path: str
+    is_ours: bool = False
+    model_type: str = "auto"  # auto | yolo | rtdetr (used only for weight files)
+
+    @property
+    def is_pred_dir(self) -> bool:
+        p = Path(self.path)
+        if p.is_dir():
+            return True
+        if p.suffix.lower() in WEIGHT_EXTS:
+            return False
+        return not p.is_file()
+
+    @property
+    def slug(self) -> str:
+        s = re.sub(r"[^A-Za-z0-9._-]+", "_", self.name.strip()).strip("_")
+        return s or "model"
+
+
+def infer_model_name(explicit: str | None, path_str: str) -> str:
+    if explicit:
+        return explicit.strip()
+    src = Path(path_str)
+    name = src.stem if src.suffix else src.name
+    if name in ("best", "last"):
+        parent = src.parent
+        if parent.name == "weights" and parent.parent.name:
+            name = parent.parent.name
+        elif parent.name:
+            name = parent.name
+    return name or "model"
+
+
+def parse_single_model_spec(raw: str, *, is_ours: bool = False, default_type: str = "auto") -> ModelSpec:
+    """Parse 'Name=path' or 'path' (optionally with '@yolo' / '@rtdetr' suffix) into a ModelSpec."""
+    token = raw.strip()
+    model_type = default_type
+    for suffix in ("@yolo", "@rtdetr", "@auto"):
+        if token.lower().endswith(suffix):
+            model_type = suffix[1:]
+            token = token[:-len(suffix)].strip()
+            break
+
+    # Split Name=path carefully (ignore Windows drive letters like C:\...)
+    if "=" in token:
+        left, right = token.split("=", 1)
+        if left.strip() and right.strip():
+            return ModelSpec(name=left.strip(), path=right.strip(), is_ours=is_ours, model_type=model_type)
+
+    return ModelSpec(name=infer_model_name(None, token), path=token, is_ours=is_ours, model_type=model_type)
+
+
+def parse_model_specs(args) -> tuple[ModelSpec, list[ModelSpec]]:
+    """Resolve (ours_spec, baseline_specs) from either multi-model or legacy 2-model CLI flags."""
+    ours_spec: ModelSpec | None = None
+    baselines: list[ModelSpec] = []
+
+    if getattr(args, "ours", None):
+        ours_spec = parse_single_model_spec(
+            args.ours,
+            is_ours=True,
+            default_type=getattr(args, "model_better_type", "auto"),
+        )
+        if getattr(args, "name_better", None):
+            ours_spec.name = args.name_better
+
+    if getattr(args, "baselines", None):
+        for item in args.baselines:
+            baselines.append(
+                parse_single_model_spec(
+                    item,
+                    is_ours=False,
+                    default_type=getattr(args, "model_worse_type", "auto"),
+                )
+            )
+
+    # Legacy 2-model flags remain 100% supported
+    if ours_spec is None and (getattr(args, "weights_better", None) or getattr(args, "pred_better", None)):
+        raw_better = args.weights_better or args.pred_better
+        ours_spec = ModelSpec(
+            name=infer_model_name(getattr(args, "name_better", None), raw_better),
+            path=raw_better,
+            is_ours=True,
+            model_type=getattr(args, "model_better_type", "auto"),
+        )
+
+    if not baselines and (getattr(args, "weights_worse", None) or getattr(args, "pred_worse", None)):
+        raw_worse = args.weights_worse or args.pred_worse
+        baselines.append(
+            ModelSpec(
+                name=infer_model_name(getattr(args, "name_worse", None), raw_worse),
+                path=raw_worse,
+                is_ours=False,
+                model_type=getattr(args, "model_worse_type", "auto"),
+            )
+        )
+
+    if ours_spec is None or not baselines:
+        sys.exit(
+            "Provide your model and at least one baseline:\n"
+            "  Multi-model: --ours Ours=<weights_or_pred_dir> --baselines ModelA=<path> ModelB=<path>\n"
+            "  Two-model:   --weights-better/--pred-better and --weights-worse/--pred-worse"
+        )
+
+    # Ensure unique model display names
+    seen: dict[str, int] = {}
+    for spec in [*baselines, ours_spec]:
+        base_name = spec.name
+        count = seen.get(base_name, 0)
+        if count > 0:
+            spec.name = f"{base_name}_{count + 1}"
+        seen[base_name] = count + 1
+
+    return ours_spec, baselines
 
 
 def read_yolo_txt(path: Path, w: int, h: int, with_conf: bool) -> np.ndarray:
@@ -62,7 +185,6 @@ def label_path_for(img: Path, images_root: Path, labels_root: Path | None) -> Pa
     rel = img.relative_to(images_root).with_suffix(".txt")
     if labels_root is not None:
         return labels_root / rel
-    # Ultralytics convention: .../images/... -> .../labels/...
     parts = list(img.with_suffix(".txt").parts)
     for i in range(len(parts) - 1, -1, -1):
         if parts[i] == "images":
@@ -127,7 +249,6 @@ def parse_classes_arg(classes_arg: str | None, names: list[str] | None) -> set[i
 
 
 def _looks_like_rtdetr(weights: str) -> bool:
-    """Heuristically check full path and (when available) checkpoint metadata for RT-DETR."""
     if "detr" in str(weights).lower():
         return True
     try:
@@ -219,3 +340,16 @@ def folder_predict(
         arr = read_yolo_txt(cand, *sizes[p], with_conf=True)
         out[p] = arr[arr[:, 5] >= conf] if len(arr) else arr
     return out
+
+
+def load_model_predictions(
+    spec: ModelSpec,
+    images: list[Path],
+    images_root: Path,
+    sizes: dict[Path, tuple[int, int]],
+    args,
+) -> dict[Path, np.ndarray]:
+    """Load predictions for a ModelSpec from either a prediction directory or Ultralytics weights."""
+    if spec.is_pred_dir:
+        return folder_predict(Path(spec.path), images, images_root, sizes, args.conf)
+    return ultralytics_predict(spec.path, images, args, model_type=spec.model_type)

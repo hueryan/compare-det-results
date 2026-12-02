@@ -1,118 +1,122 @@
-# compare-det-results：检测模型改进效果可视化
+# compare-det-results：多模型目标检测对比与论文级出图工具
 
-把"改进模型比基线好"变成一眼能看懂的对比图。这个工具在同一个测试集上逐张图对比**任意两个 2D 目标检测模型**，按提升幅度（或退化幅度）排序，输出按类别与按目标尺度的定量对比表，并生成「GT｜改进模型｜基线」三联图及小目标局部放大图。
+把多模型消融/对比实验的定性结果，直接变成 **可放进 SCI / 毕设论文的高清定性对比大图**。
 
-可以作为 AI Agent skill 使用，也可以直接作为命令行工具运行。
+一次输入你的改进模型（`Ours`）和任意多个基线/SOTA 模型，工具会自动完成：
+1. **全模型定量汇总**：输出多模型总表、按 COCO 尺度（Small / Medium / Large）和按类别的对比表（`SUMMARY.md`、`metrics_all_models.csv`）；
+2. **按差异类型自动挑图**：免人工翻图，自动按**漏检修复（`by_missed`）、误检消除（`by_fp`）、错检纠正（`by_miscls`）、小目标（`by_small`）、综合全胜（`by_overall`）及退化样例（`by_regression`）**分类排序；
+3. **论文双层画法（正常检测框 + 差异红框高亮）**：每个模型如实画自己的清爽检测框（如蓝框 + 无遮挡描边浮字），再用醒目**红框/红圈 + 序号或箭标**在各模型同一位置同步标出差异区域；
+4. **一键拼成投稿级论文大图**：内置 3 套 SCI 常用版式（`model-rows` / `ablation-strip` / `scene-rows`），直接导出 **真矢量 PDF + 500 DPI PNG / LZW TIFF + 独立美化子图 + LaTeX `figure*` 代码与中英文图注**。
 
 ## 支持的模型与框架（不限于 YOLO）
 
 | 接入方式 | 适用框架 | 说明 |
 |----------|----------|------|
-| `--weights-better` / `--weights-worse` | Ultralytics 体系（YOLO 系列、YOLO-Master、Ultralytics 版 RT-DETR） | 脚本直接调用 `ultralytics` 完成推理和对比 |
-| `--pred-better` / `--pred-worse` | **任意 2D 目标检测框架**（D-FINE、DEIM、官方 RT-DETR、DINO、RF-DETR、MMDetection、Detectron2、自研模型等） | 框架无关、**无需安装 `ultralytics`**；只需提供每张图同名的归一化 `.txt`（GT：`cls cx cy w h`，预测：`cls cx cy w h conf`） |
+| `--ours Name=best.pt` / `--baselines Name=best.pt` | Ultralytics 体系（YOLO 系列、YOLO-Master、Ultralytics 版 RT-DETR） | 直接推理对比；可附加 `@yolo` / `@rtdetr` 指定加载器 |
+| `--ours Name=pred_dir` / `--baselines Name=pred_dir` | **任意 2D 目标检测框架**（D-FINE、DEIM、官方 RT-DETR、DINO、RF-DETR、MMDetection、Detectron2 等） | 框架无关、**无需安装 `ultralytics`**；每张图同名 `.txt`（GT：`cls cx cy w h`，预测：`cls cx cy w h conf`），支持与 `.pt` 混用 |
 
-> 注：若原框架使用 COCO JSON / VOC XML，先导出或转换为上述 `.txt` 格式即可使用。当前仅支持 2D 水平边界框（HBB），暂不支持旋转框（OBB）或实例分割（Mask）。
+> 注：若原框架使用 COCO JSON / VOC XML，先导出或转换为上述 `.txt` 格式即可。当前支持 2D 水平边界框（HBB），暂不支持旋转框（OBB）与实例分割（Mask）。
 
 ## 依赖
 
 | 组件 | 用途 | 是否必须 |
 |------|------|----------|
-| numpy、Pillow | 匹配计算、画图、局部放大 | 必须 |
-| ultralytics | 直接用 `.pt` 权重推理（YOLO / RT-DETR） | 用权重时需要 |
-| pyyaml | 读取 `data.yaml` | 用 `--data` 时需要（装了 ultralytics 就有） |
+| numpy、Pillow | 匹配计算、差异聚类与单图渲染 | 必须 |
+| matplotlib | 生成真矢量 PDF 与 500 DPI 拼版论文大图（缺省自动回退 Pillow） | 强烈推荐 |
+| ultralytics | 直接加载 `.pt` 权重推理 | 用权重时需要 |
+| pyyaml | 读取 `data.yaml` | 用 `--data` 时需要 |
 
 ```powershell
-uv pip install numpy pillow          # 最小依赖（安装到当前环境）
-uv pip install ultralytics           # 用权重直接推理时再装
+uv pip install numpy pillow matplotlib   # 论文出图推荐依赖
+uv pip install ultralytics               # 用权重直接推理时再装
 ```
 
-> 若只对比已导出的预测 txt，也可以免安装直接用 `uv run --with numpy --with pillow scripts/compare_det.py ...` 运行。
+> 仅对比已导出 `.txt` 时，可直接免安装运行：`uv run --with numpy --with pillow --with matplotlib scripts/compare_det.py ...`
 
-## 快速开始
+## 快速开始（PowerShell / `pwsh`）
 
 ```powershell
-# 1. 试跑：只用 20 张图，每种排序输出 5 张
-uv run scripts/compare_det.py --data data/visdrone.yaml --split test `
-    --weights-better runs/train/ours/weights/best.pt `
-    --weights-worse  runs/train/baseline/weights/best.pt `
-    --name-better Ours --name-worse Baseline --limit 20 --topk 5
+# 1. 多模型对比 + 自动挑 3 个差异场景拼成 SCI 论文大图（行=模型、列=场景 + 蓝框检测 + 红框标差异 + 局部放大）
+uv run scripts/compare_det.py --data data/dataset.yaml --split test `
+    --ours Ours=runs/ours/best.pt `
+    --baselines YOLOv8=runs/yolov8/best.pt RT-DETR=runs/rtdetr/best.pt D-FINE=preds/dfine `
+    --template model-rows --det-color blue --callout-style red --callout-tag number `
+    --zoom-inset --include-worse
 
-# 2. 全量运行（加上局部放大 + 退化样例 + 隐藏置信度防遮挡）
-uv run scripts/compare_det.py --data data/visdrone.yaml --split test `
-    --weights-better runs/train/ours/weights/best.pt `
-    --weights-worse  runs/train/baseline/weights/best.pt `
-    --name-better Ours --name-worse Baseline `
-    --diff-mode keep-tp --zoom-inset --no-conf --include-worse
+# 2. 消融实验零遮挡下方放大条（COMPAG Fig.10 风格，纯预测 txt 文件夹，无需 ultralytics）
+uv run --with numpy --with pillow --with matplotlib scripts/compare_det.py `
+    --images data/test/images --labels data/test/labels --names strawberry `
+    --ours Ours=preds/ours `
+    --baselines Baseline=preds/base "+ModuleA=preds/modA" "+ModuleA+B=preds/modAB" `
+    --template ablation-strip --det-color blue --callout-style red --conf-only
+
+# 3. 手动指定挑好的场景图重出最终论文大图（按 500 DPI 导出 PNG + 矢量 PDF + TIFF）
+uv run scripts/compare_det.py --images data/test/images --labels data/test/labels --names car,van,pedestrian `
+    --ours Ours=preds/ours --baselines Baseline=preds/base YOLOv11=preds/v11 `
+    --paper-scenes "Missed=img012.jpg,False Positive=img045.jpg,Small=img088.jpg" `
+    --template scene-rows --callout-style typed --export-formats png,pdf,tif --dpi 500
 ```
 
-> 上面是 PowerShell（`pwsh`）的换行写法（反引号 `` ` ``）。在 Linux / macOS（`bash` / `zsh`）中请换成 `\`，在 Windows CMD 中请换成 `^`。
-
-其他框架（DETR、D-FINE、DEIM、mmdet 等）：先把预测导出成每张图一个 txt，每行写 `cls cx cy w h conf`（归一化坐标），文件名与图片同名，然后运行：
-
-```powershell
-uv run --with numpy --with pillow scripts/compare_det.py `
-    --images data/test/images --labels data/test/labels `
-    --pred-better preds/ours --pred-worse preds/baseline --names car,van,truck
-```
+> 上面使用 PowerShell（`pwsh`）的反引号 `` ` `` 换行；在 Linux/macOS（`bash`/`zsh`）请换为 `\`，在 Windows CMD 请换为 `^`。
+> 原两模型参数（`--weights-better` / `--weights-worse` / `--pred-better` / `--pred-worse`）依然完全兼容。
 
 ## 常用参数
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `--conf` | `0.25` | 置信度阈值 |
-| `--iou` | `0.5` | 判定 TP 的 IoU 阈值；小目标可试 `0.3` |
-| `--model-better-type` / `--model-worse-type` | `auto` | Ultralytics 模型类型：`auto` / `yolo` / `rtdetr` |
-| `--topk` | `50` | 每种排序输出多少张 |
-| `--rank` | `f1,recall,precision` | 生成哪几种排序（支持 `regression`） |
-| `--include-worse` | 关 | 额外输出退化最严重的图到 `by_regression/` |
-| `--diff-mode` | `keep-tp` | 差异图模式：`keep-tp`（保留共同 TP 作视觉参考）或 `only-diff`（仅画差异框） |
-| `--zoom-inset` | 关 | 自动框选改进/退化最密集区域，生成高清局部放大插图 |
-| `--scale` | `all` | 按 COCO 面积尺度筛选：`all` / `small` / `medium` / `large` |
-| `--classes` | 全部 | 只对比指定类别（支持类别 ID 或类别名，逗号分隔） |
-| `--no-label` / `--no-conf` / `--no-bars` | 关 | 隐藏框文字标签 / 隐藏置信度 / 隐藏标题栏与图例白边 |
-| `--class-agnostic` | 关 | 匹配时忽略类别 |
-| `--max-side` | `1280` | 输出单图长边上限（`0` 表示保持原图尺寸） |
-| `--limit` | `0`（全部） | 只用前 N 张，试跑用 |
-| `--device` | 自动 | 例如 `0` 或 `cpu` |
+| `--ours` / `--baselines` | 必填 | `Name=path` 格式指定改进模型与 1~N 个对比模型（权重/txt 可混用） |
+| `--template` | `model-rows` | 论文大图版式：`model-rows`（行=模型）/ `scene-rows`（列=模型）/ `ablation-strip`（下方零遮挡放大条） |
+| `--det-color` | `blue` | 真实检测框配色：`blue` / `green` / `teal` / `by-class`（多类学术配色，避开红色） |
+| `--callout-style` | `red` | 差异标注风格：`red`（统一红框）/ `typed`（FN红、FP橙、错检紫）/ `circle`（红椭圆） |
+| `--callout-tag` | `number` | 差异角标：`number`（序号圆标 1,2,3）/ `arrow`（Missed/FP 箭标）/ `none` |
+| `--ours-callout-color` | `red` | Ours 面板差异同步框颜色：`red`（同色定位对照）或 `green`（突出改进） |
+| `--label-style` | `outline` | 检测框文字风格：`outline`（无底色描边浮字）/ `pill`（底色块）/ `none` |
+| `--conf-only` / `--no-conf` / `--no-label` | 关 | 仅显示置信度 / 隐藏置信度 / 隐藏全部文字 |
+| `--zoom-inset` / `--zoom-strip` | 关 | 角落虚线画中画局部放大 / 子图下方零遮挡放大条 |
+| `--paper-scenes-count` / `--paper-scenes` | `3` / 自动 | 自动挑选拼入大图的场景数，或手动指定 `标签=文件名` |
+| `--export-formats` / `--dpi` | `png,pdf,tif` / `500` | 论文大图导出格式与分辨率 |
+| `--scale` / `--classes` | `all` / 全部 | 按 COCO 面积尺度或指定类别筛选分析 |
+| `--include-worse` | 关 | 额外输出退化样例到 `by_regression/` |
+| `--style` / `--keep-debug` | `paper` / 关 | 切回 `debug` 调试配色，或在论文模式下同步保留调试图 |
 
 完整参数用 `uv run scripts/compare_det.py -h` 查看。
 
-## 输出
+## 输出目录
 
 ```
-runs/compare_det_results/<better>-vs-<worse>-<时间戳>/
-├── SUMMARY.md       总体 + 按尺度（Small/Medium/Large）+ 按类别的 P/R/F1 对比，以及每种排序的前 10 张
-├── metrics.csv      每张图的详细指标和差值
-├── run.log          运行命令和参数
-└── by_f1/ by_recall/ by_precision/ [by_regression/]/0001/ …
-    ├── side_by_side.jpg               GT ｜ 改进 ｜ 基线（全部框）
-    ├── side_by_side_improvements.jpg  差异聚焦三联图（by_regression 下为 side_by_side_regressions.jpg）
-    ├── ground_truth.jpg、model_better.jpg、model_worse.jpg
-    ├── model_better.txt、model_worse.txt  该图的 YOLO 格式预测框（便于二次画图复用）
-    ├── stats.txt                      单图详细 TP/FP/FN/P/R/F1 与差值
-    └── source.txt                     原图路径、尺寸与核心差值
+runs/compare_det_results/<run-name>/
+├── SUMMARY.md                      多模型总表 + 按尺度/按类别 F1 表 + 各类差异 Top-10 + 论文大图索引
+├── metrics.csv                     Ours vs 主基线逐图指标与差异得分
+├── metrics_all_models.csv          全部模型逐图 TP/FP/FN/Miscls/P/R/F1 明细
+├── run.log                         完整运行命令与参数
+├── paper_figures/                  ★ 可直接放进论文的投稿级成品
+│   ├── qualitative_comparison.pdf  真矢量 PDF 论文对比大图
+│   ├── qualitative_comparison.png  500 DPI 高清 PNG
+│   ├── qualitative_comparison.tif  500 DPI LZW 压缩 TIFF（Elsevier 投稿标准）
+│   ├── ablation_zoom_strip.*       Top-1 场景下方零遮挡放大条（COMPAG Fig.10 风格）
+│   ├── figure_latex.tex            可直接复制的 LaTeX figure* 代码与中英文图注
+│   └── panels/                     每个场景下各模型独立高清美化子图（便于 PPT/Visio 微调）
+└── by_overall/ by_missed/ by_fp/ by_miscls/ by_small/ [by_regression/]/0001/ …
+    ├── paper_comparison.png        该场景的论文级多模型横排对比图
+    ├── ground_truth.png、model_<name>.png、model_<name>.txt
+    ├── stats.txt                   全模型单图统计明细
+    └── source.txt                  原图路径、尺寸与核心差值
 ```
-
-配色：GT 黄色；TP 绿色；漏检（FN）红色虚线；误检（FP）蓝色；局部放大框青色。
-
-## 注意
-
-- 统计的是固定阈值下的 TP/FP/FN，**不是 mAP**。论文里的 mAP 请以正常 val 结果为准，这个工具只用来挑样例图和分析差异。
-- 两个模型要用相同的 `--imgsz`、`--conf` 和数据划分。
-- 写论文时建议开启 `--include-worse` 同时查看退化样例，客观呈现改进效果与局限。
 
 ## 文件结构
 
 ```
 compare-det-results/
 ├── SKILL.md                              # Agent skill 说明（直接调用 scripts/compare_det.py）
-├── README.md                             
+├── README.md
 └── scripts/
-    ├── compare_det.py                    # CLI 入口与主流程
+    ├── compare_det.py                    # CLI 主入口与流程编排
     └── det_compare/
         ├── __init__.py
-        ├── io_utils.py                   # 数据集解析、YOLO txt 读写与模型推理加载
-        ├── matching.py                   # IoU、贪心匹配、尺度/类别过滤与差异掩码
-        ├── viz.py                        # 绘图、keep-tp/only-diff 差异图与自动局部放大
-        └── report.py                     # metrics.csv 与 SUMMARY.md 报告生成
+        ├── io_utils.py                   # 多模型解析、数据集与预测加载
+        ├── matching.py                   # IoU、匹配、错检识别与跨模型差异框聚类
+        ├── picker.py                     # 分场景自动排序与多样性论文选图
+        ├── viz.py                        # 双层论文渲染器、描边浮字与局部放大
+        ├── paper_figure.py               # 3 套 SCI 论文拼版模版与矢量 PDF/TIFF/LaTeX 导出
+        └── report.py                     # 多模型 CSV 与 SUMMARY.md 报告生成
 ```

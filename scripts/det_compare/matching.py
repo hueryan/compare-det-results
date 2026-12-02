@@ -1,4 +1,4 @@
-"""IoU calculation, greedy detection matching, scale/class filtering, and diff masks."""
+"""IoU calculation, greedy detection matching, misclassification analysis, and multi-model callouts."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -75,9 +75,12 @@ class Match:
     gt_hit: np.ndarray          # bool (N_gt,)
     pred_tp: np.ndarray         # bool (N_pred,)
     pred_gt_idx: np.ndarray     # int  (N_pred,), matched GT index or -1
+    pred_miscls: np.ndarray     # bool (N_pred,), FP that overlaps a GT with wrong class
+    gt_miscls: np.ndarray       # bool (N_gt,), unmatched GT localized by wrong-class pred
     tp: int = 0
     fp: int = 0
     fn: int = 0
+    miscls: int = 0
     p: float = 0.0
     r: float = 0.0
     f1: float = 0.0
@@ -85,15 +88,16 @@ class Match:
 
 
 def match(gt: np.ndarray, pred: np.ndarray, iou_thr: float, class_agnostic: bool) -> Match:
-    """Greedy, confidence-ordered, one-to-one matching (VOC/COCO style)."""
+    """Greedy, confidence-ordered, one-to-one matching (VOC/COCO style) + misclassification detection."""
     gt_hit = np.zeros(len(gt), dtype=bool)
     pred_tp = np.zeros(len(pred), dtype=bool)
     pred_gt_idx = np.full(len(pred), -1, dtype=int)
+    pred_miscls = np.zeros(len(pred), dtype=bool)
+    gt_miscls = np.zeros(len(gt), dtype=bool)
 
     if len(gt) and len(pred):
-        ious = iou_matrix(pred[:, 1:5], gt[:, 1:5])
-        if not class_agnostic:
-            ious = ious * (pred[:, None, 0] == gt[None, :, 0])
+        raw_ious = iou_matrix(pred[:, 1:5], gt[:, 1:5])
+        ious = raw_ious if class_agnostic else raw_ious * (pred[:, None, 0] == gt[None, :, 0])
         for i in np.argsort(-pred[:, 5]):
             cand = np.where(~gt_hit & (ious[i] >= iou_thr))[0]
             if len(cand):
@@ -102,11 +106,37 @@ def match(gt: np.ndarray, pred: np.ndarray, iou_thr: float, class_agnostic: bool
                 pred_tp[i] = True
                 pred_gt_idx[i] = j
 
+        # Identify misclassifications (correct localization >= iou_thr, wrong class)
+        if not class_agnostic:
+            wrong_cls = pred[:, None, 0] != gt[None, :, 0]
+            for i in range(len(pred)):
+                if pred_tp[i]:
+                    continue
+                cand = np.where(~gt_hit & wrong_cls[i] & (raw_ious[i] >= iou_thr))[0]
+                if len(cand):
+                    j = int(cand[np.argmax(raw_ious[i, cand])])
+                    pred_miscls[i] = True
+                    gt_miscls[j] = True
+
     tp = int(pred_tp.sum())
     fp = int(len(pred) - tp)
     fn = int(len(gt) - gt_hit.sum())
+    miscls = int(gt_miscls.sum())
     p, r, f1 = prf1(tp, fp, fn, n_gt=len(gt))
-    return Match(gt_hit=gt_hit, pred_tp=pred_tp, pred_gt_idx=pred_gt_idx, tp=tp, fp=fp, fn=fn, p=p, r=r, f1=f1)
+    return Match(
+        gt_hit=gt_hit,
+        pred_tp=pred_tp,
+        pred_gt_idx=pred_gt_idx,
+        pred_miscls=pred_miscls,
+        gt_miscls=gt_miscls,
+        tp=tp,
+        fp=fp,
+        fn=fn,
+        miscls=miscls,
+        p=p,
+        r=r,
+        f1=f1,
+    )
 
 
 @dataclass
@@ -116,6 +146,7 @@ class SubsetStats:
     tp: int
     fp: int
     fn: int
+    miscls: int
     p: float
     r: float
     f1: float
@@ -124,11 +155,7 @@ class SubsetStats:
 
 
 def compute_subset_metrics(gt: np.ndarray, pred: np.ndarray, m: Match, scale: str = "all") -> SubsetStats:
-    """Compute COCO-style scale-bucket metrics from a full-image Match.
-
-    Matched TPs inherit the matched GT's scale bucket; unmatched FPs use the
-    prediction's own area.
-    """
+    """Compute COCO-style scale-bucket metrics from a full-image Match."""
     gt_areas = box_areas(gt[:, 1:5]) if len(gt) else np.zeros((0,), dtype=float)
     pred_areas = box_areas(pred[:, 1:5]) if len(pred) else np.zeros((0,), dtype=float)
 
@@ -145,24 +172,38 @@ def compute_subset_metrics(gt: np.ndarray, pred: np.ndarray, m: Match, scale: st
     tp = int((m.gt_hit & gt_mask).sum())
     fn = int((~m.gt_hit & gt_mask).sum())
     fp = int((~m.pred_tp & pred_mask).sum())
+    miscls = int((m.gt_miscls & gt_mask).sum())
     n_gt = int(gt_mask.sum())
     p, r, f1 = prf1(tp, fp, fn, n_gt=n_gt)
-    return SubsetStats(n_gt=n_gt, tp=tp, fp=fp, fn=fn, p=p, r=r, f1=f1, gt_mask=gt_mask, pred_mask=pred_mask)
+    return SubsetStats(
+        n_gt=n_gt,
+        tp=tp,
+        fp=fp,
+        fn=fn,
+        miscls=miscls,
+        p=p,
+        r=r,
+        f1=f1,
+        gt_mask=gt_mask,
+        pred_mask=pred_mask,
+    )
 
 
 @dataclass
 class DiffMasks:
-    """Detailed comparison masks between the better model and worse model on one image."""
-    fixed_gt: np.ndarray       # better hit, worse missed (GT mask)
-    new_miss_gt: np.ndarray    # better missed, worse hit (GT mask)
-    common_tp_gt: np.ndarray   # both hit (GT mask)
-    common_fn_gt: np.ndarray   # both missed (GT mask)
-    b_fixed_tp: np.ndarray     # better TPs covering fixed_gt
-    b_common_tp: np.ndarray    # better TPs covering common_tp_gt
-    w_new_miss_tp: np.ndarray  # worse TPs covering new_miss_gt
-    w_common_tp: np.ndarray    # worse TPs covering common_tp_gt
-    removed_fp: np.ndarray     # worse FPs eliminated by better model
-    new_fp: np.ndarray         # better FPs not present in worse model
+    """Detailed pairwise comparison masks between Ours and one baseline model."""
+    fixed_gt: np.ndarray          # ours hit, baseline missed completely (including miscls)
+    fixed_fn_only: np.ndarray     # ours hit, baseline missed without even wrong-class box
+    fixed_miscls_gt: np.ndarray   # ours hit, baseline misclassified
+    new_miss_gt: np.ndarray       # ours missed, baseline hit
+    common_tp_gt: np.ndarray      # both hit
+    common_fn_gt: np.ndarray      # both missed
+    b_fixed_tp: np.ndarray        # ours TPs covering fixed_gt
+    b_common_tp: np.ndarray       # ours TPs covering common_tp_gt
+    w_new_miss_tp: np.ndarray     # baseline TPs covering new_miss_gt
+    w_common_tp: np.ndarray       # baseline TPs covering common_tp_gt
+    removed_fp: np.ndarray        # baseline non-miscls FPs eliminated by ours
+    new_fp: np.ndarray            # ours FPs not present in baseline
 
 
 def _unmatched_fp_diff(
@@ -173,6 +214,7 @@ def _unmatched_fp_diff(
     iou_thr: float,
     class_agnostic: bool,
     src_active: np.ndarray | None = None,
+    exclude_miscls: bool = False,
 ) -> np.ndarray:
     """Return bool mask of `src_pred` FPs that are NOT repeated as FPs in `other_pred`."""
     n_src = len(src_pred)
@@ -183,6 +225,8 @@ def _unmatched_fp_diff(
     ious = iou_matrix(src_pred[:, 1:5], other_pred[:, 1:5]) if len(other_pred) else np.zeros((n_src, 0))
     for i in range(n_src):
         if src_m.pred_tp[i]:
+            continue
+        if exclude_miscls and src_m.pred_miscls[i]:
             continue
         if src_active is not None and not src_active[i]:
             continue
@@ -208,10 +252,12 @@ def compute_diff_masks(
     b_active: np.ndarray | None = None,
     w_active: np.ndarray | None = None,
 ) -> DiffMasks:
-    """Compute exact GT and prediction difference masks between better and worse models."""
+    """Compute exact GT and prediction difference masks between Ours (`b`) and Baseline (`w`)."""
     g_act = np.ones(len(gt), dtype=bool) if gt_active is None else gt_active
 
     fixed_gt = mb.gt_hit & ~mw.gt_hit & g_act
+    fixed_miscls_gt = fixed_gt & mw.gt_miscls
+    fixed_fn_only = fixed_gt & ~mw.gt_miscls
     new_miss_gt = ~mb.gt_hit & mw.gt_hit & g_act
     common_tp_gt = mb.gt_hit & mw.gt_hit & g_act
     common_fn_gt = ~mb.gt_hit & ~mw.gt_hit & g_act
@@ -233,11 +279,17 @@ def compute_diff_masks(
         dtype=bool,
     )
 
-    removed_fp = _unmatched_fp_diff(w, mw, b, mb, iou_thr, class_agnostic, src_active=w_active)
-    new_fp = _unmatched_fp_diff(b, mb, w, mw, iou_thr, class_agnostic, src_active=b_active)
+    removed_fp = _unmatched_fp_diff(
+        w, mw, b, mb, iou_thr, class_agnostic, src_active=w_active, exclude_miscls=False
+    )
+    new_fp = _unmatched_fp_diff(
+        b, mb, w, mw, iou_thr, class_agnostic, src_active=b_active, exclude_miscls=False
+    )
 
     return DiffMasks(
         fixed_gt=fixed_gt,
+        fixed_fn_only=fixed_fn_only,
+        fixed_miscls_gt=fixed_miscls_gt,
         new_miss_gt=new_miss_gt,
         common_tp_gt=common_tp_gt,
         common_fn_gt=common_fn_gt,
@@ -248,6 +300,137 @@ def compute_diff_masks(
         removed_fp=removed_fp,
         new_fp=new_fp,
     )
+
+
+@dataclass
+class CalloutBox:
+    """One synchronized difference region highlighted across multiple models in a paper figure."""
+    index: int                                 # 1-based badge number (1, 2, 3...)
+    box_xyxy: tuple[float, float, float, float]
+    kind: str                                  # 'fn' | 'fp' | 'miscls'
+    affected_models: set[str]                  # baseline names where this error occurred
+    priority: float                            # higher = more models beat / cleaner difference
+    gt_idx: int = -1                           # GT index if kind in ('fn', 'miscls')
+
+
+def build_multi_model_callouts(
+    gt: np.ndarray,
+    ours_name: str,
+    ours_pred: np.ndarray,
+    ours_m: Match,
+    baseline_entries: list[tuple[str, np.ndarray, Match, DiffMasks]],
+    *,
+    iou_thr: float = 0.5,
+    max_callouts: int = 6,
+    mode: str = "improvement",
+) -> list[CalloutBox]:
+    """Build synchronized difference callout regions across Ours and all baseline models.
+
+    Each callout records the spatial region and the subset of models where the error
+    occurred so the paper renderer can highlight the exact same spot across columns.
+    """
+    raw_callouts: list[CalloutBox] = []
+
+    if mode == "regression":
+        # Highlight where Ours regressed (missed a GT baselines found, or added a new FP)
+        for j in range(len(gt)):
+            hit_by = {b_name for b_name, _, _, diff in baseline_entries if bool(diff.new_miss_gt[j])}
+            if hit_by:
+                x1, y1, x2, y2 = map(float, gt[j, 1:5])
+                raw_callouts.append(
+                    CalloutBox(
+                        index=0,
+                        box_xyxy=(x1, y1, x2, y2),
+                        kind="fn",
+                        affected_models={ours_name},
+                        priority=10.0 * len(hit_by),
+                        gt_idx=j,
+                    )
+                )
+        for i in range(len(ours_pred)):
+            absent_in = {b_name for b_name, _, _, diff in baseline_entries if bool(diff.new_fp[i])}
+            if absent_in:
+                x1, y1, x2, y2 = map(float, ours_pred[i, 1:5])
+                raw_callouts.append(
+                    CalloutBox(
+                        index=0,
+                        box_xyxy=(x1, y1, x2, y2),
+                        kind="fp",
+                        affected_models={ours_name},
+                        priority=6.0 * len(absent_in) + float(ours_pred[i, 5]),
+                    )
+                )
+    else:
+        # 1. Recovered missed detections & misclassification fixes (anchored on GT)
+        for j in range(len(gt)):
+            fn_models = {b_name for b_name, _, _, diff in baseline_entries if bool(diff.fixed_fn_only[j])}
+            miscls_models = {b_name for b_name, _, _, diff in baseline_entries if bool(diff.fixed_miscls_gt[j])}
+            if not fn_models and not miscls_models:
+                continue
+            x1, y1, x2, y2 = map(float, gt[j, 1:5])
+            # Prefer 'miscls' label if more/all failing models misclassified rather than completely missed
+            if miscls_models and len(miscls_models) >= len(fn_models):
+                kind = "miscls"
+                priority = 9.5 * len(miscls_models) + 8.0 * len(fn_models)
+            else:
+                kind = "fn"
+                priority = 10.0 * len(fn_models) + 9.0 * len(miscls_models)
+            raw_callouts.append(
+                CalloutBox(
+                    index=0,
+                    box_xyxy=(x1, y1, x2, y2),
+                    kind=kind,
+                    affected_models=fn_models | miscls_models,
+                    priority=priority,
+                    gt_idx=j,
+                )
+            )
+
+        # 2. Suppressed false positives (cluster overlapping removed_fp across baselines)
+        fp_clusters: list[dict] = []
+        for b_name, b_pred, b_m, diff in baseline_entries:
+            for i in np.where(diff.removed_fp)[0]:
+                # Skip miscls FPs already accounted for via fixed_miscls_gt
+                if b_m.pred_miscls[i]:
+                    continue
+                box = b_pred[i, 1:5].astype(float)
+                conf = float(b_pred[i, 5])
+                merged = False
+                for cl in fp_clusters:
+                    c_box = np.array([cl["box"]], dtype=float)
+                    if float(iou_matrix(box[None, :], c_box)[0, 0]) >= max(0.3, iou_thr * 0.7):
+                        cl["models"].add(b_name)
+                        cl["max_conf"] = max(cl["max_conf"], conf)
+                        # Union box for crisp encompassing callout
+                        cl["box"] = [
+                            min(cl["box"][0], float(box[0])),
+                            min(cl["box"][1], float(box[1])),
+                            max(cl["box"][2], float(box[2])),
+                            max(cl["box"][3], float(box[3])),
+                        ]
+                        merged = True
+                        break
+                if not merged:
+                    fp_clusters.append({"box": list(map(float, box)), "models": {b_name}, "max_conf": conf})
+
+        for cl in fp_clusters:
+            raw_callouts.append(
+                CalloutBox(
+                    index=0,
+                    box_xyxy=tuple(cl["box"]),
+                    kind="fp",
+                    affected_models=cl["models"],
+                    priority=7.5 * len(cl["models"]) + cl["max_conf"],
+                )
+            )
+
+    # Sort by priority (beating more baselines first), cap at max_callouts, then number cleanly left-to-right
+    raw_callouts.sort(key=lambda c: (-c.priority, c.box_xyxy[0], c.box_xyxy[1]))
+    selected = raw_callouts[:max(0, max_callouts)] if max_callouts > 0 else raw_callouts
+    selected.sort(key=lambda c: (c.box_xyxy[0], c.box_xyxy[1]))
+    for idx, c in enumerate(selected, 1):
+        c.index = idx
+    return selected
 
 
 def accumulate_breakdown(
